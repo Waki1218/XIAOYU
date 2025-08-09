@@ -81,6 +81,11 @@
   progress::-webkit-progress-bar{ background:#e5e7eb; border-radius:999px; }
   progress::-webkit-progress-value{ background:var(--progress); border-radius:999px; transition:width .25s ease; }
   progress::-moz-progress-bar{ background:var(--progress); }
+
+  /* 图表交互 */
+  .chart-wrap{ position:relative; }
+  .chart-tip{ position:absolute; padding:6px 8px; border-radius:8px; background:#111827; color:#fff; font-size:12px; pointer-events:none; transform:translate(-50%, -110%); white-space:nowrap; }
+  .chart-guide{ position:absolute; top:0; bottom:0; width:1px; background:#9ca3af; opacity:.7; pointer-events:none; }
 </style>
 </head>
 <body>
@@ -116,7 +121,6 @@
           <div class="muted">记账日期</div>
           <input id="entry-date" type="date">
         </div>
-        <!-- 原“选择任意日期添加记录”提示已移除 -->
       </div>
       <div class="row" style="margin-top:8px;">
         <button class="btn" type="button" onclick="openAdd('早餐')" ontouchend="openAdd('早餐');event.preventDefault();">早餐</button>
@@ -125,7 +129,6 @@
       </div>
     </div>
 
-    <!-- 新增：当日明细列表（修复 #selected-list 缺失导致的错误） -->
     <div class="card">
       <div class="row" style="justify-content:space-between;align-items:center;">
         <div class="muted">当日明细</div>
@@ -194,13 +197,18 @@
         <div class="muted" id="chart-caption"></div>
         <span id="bubble-range" class="bubble">区间超支</span>
       </div>
-      <canvas id="chart" width="800" height="400" aria-label="曲线图" role="img"></canvas>
+      <div class="chart-wrap">
+        <canvas id="chart" width="800" height="400" aria-label="曲线图" role="img"></canvas>
+        <div id="chart-tip" class="chart-tip hide" role="status" aria-live="polite"></div>
+        <div id="chart-guide" class="chart-guide hide" aria-hidden="true"></div>
+      </div>
     </div>
 
     <div class="card">
       <div class="row" style="justify-content:space-between;">
         <div class="muted" id="detail-title">区间明细</div>
-        <div class="row" style="gap:6px;">
+        <div class="row" style="gap:6px; align-items:center;">
+          <button id="toggle-detail" class="link" type="button" onclick="toggleRangeDetail()" ontouchend="toggleRangeDetail();event.preventDefault();">展开明细</button>
           <button class="link" type="button" onclick="exportData()" ontouchend="exportData();event.preventDefault();">导出数据</button>
           <label class="link" style="cursor:pointer;">
             导入数据<input type="file" accept="application/json" onchange="importData(event)" style="display:none;">
@@ -208,7 +216,7 @@
           <button class="link" type="button" onclick="clearAll()" ontouchend="clearAll();event.preventDefault();">重置全部</button>
         </div>
       </div>
-      <ul id="range-list" class="list"></ul>
+      <ul id="range-list" class="list hide"></ul>
     </div>
 
     <!-- 主题 -->
@@ -235,6 +243,8 @@
             <input id="c-card" type="color" value="#ffffff" style="flex:0 0 56px;">
             <div class="swatch" id="s-card" style="background:var(--card);"></div>
           </div>
+          <div class="muted" style="margin-top:6px;">卡片透明度(0.1~1.0)</div>
+          <input id="card-opacity" type="number" min="0.1" max="1" step="0.02" value="1">
         </div>
         <div style="flex:1;">
           <div class="muted">背景色</div>
@@ -346,7 +356,7 @@
 /* ===== 工具 & 常量（ES5） ===== */
 var KEY='ledgerEntries_v3';
 var MEMO_KEY='ledgerMemos_v2';
-var THEME_KEY='ledgerTheme_v3';
+var THEME_KEY='ledgerTheme_v4'; // 版本+1，避免旧缓存影响（新增cardOpacity）
 var BUDGET_KEY='ledgerBudget_v1';
 var WEIGHT_KEY='ledgerWeight_v1';
 
@@ -356,6 +366,7 @@ function saveJSON(k,v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(
 function fmt(n){ return '¥'+(Number(n||0)).toFixed(2); }
 function todayStr(){ return new Date().toISOString().slice(0,10); }
 function sum(list){ var t=0,i; for(i=0;i<list.length;i++){ t+=Number(list[i].amount||0); } return t; }
+function clamp(n,min,max){ return Math.max(min, Math.min(max, n)); }
 
 /* ===== 账目 ===== */
 function loadEntries(){ return loadJSON(KEY,[]); }
@@ -440,11 +451,18 @@ function toColorHex(s){
   if(r){ function n(x){ var v=parseInt(x,10).toString(16); return (v.length<2?'0':'')+v; } return '#'+n(r[1])+n(r[2])+n(r[3]); }
   return '#000000';
 }
+function hexToRgbaStr(hex, alpha){
+  hex = toColorHex(hex);
+  var r=parseInt(hex.substr(1,2),16), g=parseInt(hex.substr(3,2),16), b=parseInt(hex.substr(5,2),16);
+  var a = (typeof alpha==='number' ? clamp(alpha,0.1,1) : 1);
+  return 'rgba('+r+','+g+','+b+','+a+')';
+}
 function applyTheme(t){
   var root=document.documentElement.style;
+  var cardOpacity = (typeof t.cardOpacity==='number' ? clamp(t.cardOpacity,0.1,1) : 1);
   root.setProperty('--primary', t.primary||'#3a7afe');
   root.setProperty('--text', t.text||'#1f2937');
-  root.setProperty('--card', t.card||'#ffffff');
+  root.setProperty('--card', hexToRgbaStr(t.card||'#ffffff', cardOpacity));
   root.setProperty('--bg', t.bg||'#f8fafc');
   root.setProperty('--progress', t.progress || t.primary || '#3a7afe');
   document.body.style.backgroundImage = t.bgImage ? ('url('+t.bgImage+')') : 'none';
@@ -467,6 +485,7 @@ function applyTheme(t){
   $('c-primary').value=toColorHex(t.primary||'#3a7afe');
   $('c-text').value=toColorHex(t.text||'#1f2937');
   $('c-card').value=toColorHex(t.card||'#ffffff');
+  $('card-opacity').value = (typeof t.cardOpacity==='number' ? t.cardOpacity : 1);
   $('c-bg').value=toColorHex(t.bg||'#f8fafc');
   $('c-progress').value=toColorHex(t.progress || t.primary || '#3a7afe');
   $('bg-url').value=t.bgImageURL || '';
@@ -477,7 +496,7 @@ function applyTheme(t){
 
   $('s-primary').style.background=t.primary||'#3a7afe';
   $('s-text').style.background=t.text||'#1f2937';
-  $('s-card').style.background=t.card||'#ffffff';
+  $('s-card').style.background=hexToRgbaStr(t.card||'#ffffff', cardOpacity);
   $('s-bg').style.background=t.bg||'#f8fafc';
   $('s-progress').style.background=t.progress || t.primary || '#3a7afe';
 }
@@ -486,6 +505,7 @@ function saveTheme(){
     primary:$('c-primary').value,
     text:$('c-text').value,
     card:$('c-card').value,
+    cardOpacity:(function(){ var v=Number($('card-opacity').value); if(!(v>0)) v=1; return clamp(v,0.1,1); })(),
     bg:$('c-bg').value,
     progress:$('c-progress').value,
     bgImageURL:($('bg-url').value||'').trim(),
@@ -501,7 +521,7 @@ function saveTheme(){
   currentTheme=t; saveJSON(THEME_KEY,t); applyTheme(t);
 }
 function resetTheme(){
-  currentTheme={ primary:'#3a7afe', text:'#1f2937', card:'#ffffff', bg:'#f8fafc', progress:'#3a7afe',
+  currentTheme={ primary:'#3a7afe', text:'#1f2937', card:'#ffffff', cardOpacity:1, bg:'#f8fafc', progress:'#3a7afe',
     bgImage:'', bgImageURL:'', logoImage:'', logoURL:'', logoSize:160, logoOpacity:0.12, logoPos:'bottom-center' };
   saveJSON(THEME_KEY,currentTheme); applyTheme(currentTheme);
 }
@@ -578,7 +598,6 @@ function renderMemos(){
   for(i=0;i<list.length;i++){
     var item=list[i];
     var row=document.createElement('div'); row.className='todo'+(item.done?' done':'');
-
     row.innerHTML='<div class="circle" onclick="toggleMemo('+item.id+')"></div>'
                  +'<div class="text" style="flex:1;">'+escapeHtml(item.text)+'</div>'
                  +'<button class="link" type="button" onclick="removeMemo('+item.id+')">删除</button>';
@@ -605,9 +624,12 @@ function removeMemo(id){
 var elRangeTotal=$('range-total'), elSumB=$('sum-b'), elSumL=$('sum-l'), elSumD=$('sum-d');
 var elRangeList=$('range-list'), elChart=$('chart'), elCaption=$('chart-caption');
 var elRangeTitle=$('range-title'), elDetailTitle=$('detail-title'), elByTypeBox=$('bytype-box');
+var tip=$('chart-tip'), guide=$('chart-guide');
 
 var currentRange='week';
 var chartMode='expense'; // 'expense' | 'weight'
+var lastChartState=null; // 保存绘图参数用于命中测试
+var longPressTimer=null, isPressing=false;
 
 function setReportRange(r){
   currentRange=r;
@@ -652,7 +674,8 @@ function renderReport(type){
       li.innerHTML='<div>'+e.date+' · '+e.type+'</div><div><b>'+fmt(e.amount)+'</b></div>';
       elRangeList.appendChild(li);
     }
-    drawLineChart(elChart, (type==='year'? grouped.labels : sliceLabels(grouped.labels)), grouped.sums, 'expense');
+    var labs=(type==='year'? grouped.labels : sliceLabels(grouped.labels));
+    drawLineChart(elChart, labs, grouped.sums, 'expense');
     elCaption.textContent = (type==='week' ? ('支出周报（'+range.start+' ～ '+range.end+'）') : (type==='month' ? ('支出月报（'+range.start+' ～ '+range.end+'）') : ('支出年报（'+range.start.slice(0,4)+'年）')));
     checkRangeBubble(type, sum(inRange));
   }else{
@@ -680,7 +703,7 @@ function renderReport(type){
   }
 }
 function sliceLabels(labs){
-  var out=[], i; for(i=0;i<labs.length;i++){ out.push(labs[i].slice(5)); } return out;
+  var out=[], i; for(i=0;i<labs.length;i++){ out.push(labs[i].slice(0,2)==='20'? labs[i].slice(5): labs[i]); } return out;
 }
 
 function drawLineChart(canvas, labels, values, mode){
@@ -745,6 +768,10 @@ function drawLineChart(canvas, labels, values, mode){
       ctx.beginPath(); ctx.arc(xx,yy,2.5*dpr,0,Math.PI*2); ctx.fill();
     }
   }
+
+  // 存储交互状态
+  lastChartState={canvas:canvas, labels:labels, values:values, P:P, stepX:stepX, bottomAxis:bottomAxis, topAxis:topAxis, H:H, dpr:dpr, mode:mode};
+  attachChartHandlers();
 }
 function niceStep(x){
   var xx = (x||1), pow=Math.pow(10, Math.floor(Math.log(xx)/Math.LN10)), norm=xx/pow;
@@ -775,8 +802,6 @@ function updateDailyProgressUI(spentParam){
   elDailyLeft.textContent = (spent>limit) ? ('已超出 '+fmt(spent-limit)) : ('剩余 '+fmt(left));
   elDailyLimit.textContent = '日预算 '+fmt(limit);
 }
-
-/* 修复：实现缺失的每日超支检测函数 */
 function checkDailyBubble(){
   var t=todayStr();
   var spent=sum(filterByDateRange(loadEntries(), t, t));
@@ -788,6 +813,67 @@ function checkDailyBubble(){
   }else{
     b.classList.remove('show');
   }
+}
+
+/* ===== 「区间明细」展开/收起 ===== */
+function toggleRangeDetail(){
+  var list=$('range-list'), btn=$('toggle-detail');
+  var hide=list.classList.toggle('hide');
+  btn.textContent = hide ? '展开明细' : '收起明细';
+}
+
+/* ===== 图表长按查看 ===== */
+function attachChartHandlers(){
+  var c=elChart;
+  // 防止重复绑定
+  if(c._handlersAttached){ return; }
+  c._handlersAttached=true;
+
+  function getPointFromEvent(ev){
+    var rect=c.getBoundingClientRect();
+    var clientX = (ev.touches && ev.touches[0] ? ev.touches[0].clientX : ev.clientX);
+    var clientY = (ev.touches && ev.touches[0] ? ev.touches[0].clientY : ev.clientY);
+    return { x:clientX-rect.left, y:clientY-rect.top };
+  }
+  function showAt(xCss){
+    if(!lastChartState) return;
+    var st=lastChartState, P=st.P, stepX=st.stepX, labels=st.labels, vals=st.values, H=st.H;
+    var n=labels.length, xRel = xCss*(st.dpr), // CSS -> 画布坐标
+        idx = clamp(Math.round((xRel - P.l)/stepX), 0, n-1),
+        xCanvas = P.l + idx*stepX,
+        xGuideCss = xCanvas/st.dpr;
+
+    var v=vals[idx], label=labels[idx];
+    // 显示提示
+    guide.style.left = Math.round(xGuideCss)+'px';
+    guide.classList.remove('hide');
+
+    var text = (st.mode==='expense' ? (label+' · '+(typeof v==='number'? fmt(v):'—')) : (label+' · '+(typeof v==='number'? (v.toFixed(1)+' kg'):'—')));
+    tip.textContent=text;
+    tip.style.left = Math.round(xGuideCss)+'px';
+    tip.style.top = '8px';
+    tip.classList.remove('hide');
+  }
+  function startPress(ev){
+    clearTimeout(longPressTimer);
+    isPressing=false;
+    longPressTimer=setTimeout(function(){ isPressing=true; var p=getPointFromEvent(ev); showAt(p.x); }, 450);
+  }
+  function movePress(ev){
+    if(isPressing){ var p=getPointFromEvent(ev); showAt(p.x); ev.preventDefault(); }
+  }
+  function endPress(){
+    clearTimeout(longPressTimer);
+    if(isPressing){ isPressing=false; tip.classList.add('hide'); guide.classList.add('hide'); }
+  }
+
+  c.addEventListener('mousedown', startPress);
+  c.addEventListener('mousemove', movePress);
+  window.addEventListener('mouseup', endPress);
+
+  c.addEventListener('touchstart', function(e){ startPress(e); }, {passive:true});
+  c.addEventListener('touchmove', function(e){ movePress(e); }, {passive:false});
+  c.addEventListener('touchend', endPress);
 }
 
 /* ===== 弹窗 & 导入导出 ===== */
